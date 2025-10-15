@@ -1,0 +1,237 @@
+// realtimeLoadTest.js - Real-Time Token Generation and Staggered Joining
+
+import { createHmac } from 'crypto';
+import puppeteer from 'puppeteer';
+import axios from 'axios';
+import pLimit from 'p-limit'; 
+
+// --- CONFIGURATION ---
+const PLUGNMEET_API_KEY = "APIRfquAVujuo5";
+const PLUGNMEET_API_SECRET = "XJFPJfv5hnNlBcemWnZk7YC16v3INUTrnvEY";
+const BASE_URL = "https://meet.kakhki.ir";
+const ENDPOINT = "/auth/room/getJoinToken";
+const ROOM_ID = "2";
+
+const NUM_USERS = 500;
+
+// --- JOINING CONFIGURATION (High Stagger, Low Concurrency) ---
+const BASE_JOIN_URL = 'https://meet.kakhki.ir/';
+const MAX_CONCURRENT_AGENTS = 300; // Max simultaneous browsers running
+const LAUNCH_STAGGER_MS = 500; // 2 seconds delay between starting each user's cycle (AS REQUESTED)
+const MOUSE_MOVE_INTERVAL_MS = 15000; 
+
+// Timeouts
+const PAGE_TIMEOUT_MS = 9000000;
+const PROTOCOL_TIMEOUT_MS = 18000000; 
+
+// ------------------------------------------------------------------------------------------------
+
+// --- UTILITY FUNCTIONS ---
+
+/**
+ * Generates the HMAC SHA256 signature.
+ */
+function generateSignature(bodyString) {
+    return createHmac("sha256", PLUGNMEET_API_SECRET)
+        .update(bodyString)
+        .digest("hex");
+}
+
+/**
+ * Starts continuous, random mouse movement on the page.
+ */
+function startContinuousMouseMove(page, userId, intervalMs) {
+    console.log(`[User ${userId}] Starting continuous mouse movement...`);
+
+    const moveMouse = async () => {
+        try {
+            const viewport = page.viewport();
+            const width = viewport.width;
+            const height = viewport.height;
+
+            const randX = Math.floor(Math.random() * (width * 0.8) + (width * 0.1));
+            const randY = Math.floor(Math.random() * (height * 0.8) + (height * 0.1));
+
+            await page.mouse.move(randX, randY, { steps: 20 });
+        } catch (error) {
+            if (error.message.includes('closed') || error.message.includes('detached')) {
+                clearInterval(page.mouseTimerId);
+            } else {
+                 console.error(`[User ${userId}] Error during mouse move:`, error.message);
+            }
+        }
+    };
+
+    const intervalId = setInterval(moveMouse, intervalMs);
+    page.mouseTimerId = intervalId; 
+
+    return intervalId;
+}
+
+/**
+ * Calls the Plug N Meet API to generate a fresh token for a single user.
+ */
+async function generateTokenForUser(i) {
+    const userId = `user_${i.toString().padStart(4, '0')}`;
+    const userName = `Guest User ${i}`;
+    const apiUrl = BASE_URL + ENDPOINT;
+
+    const payload = {
+        room_id: ROOM_ID,
+        user_info: {
+            user_id: userId,
+            name: userName, 
+            is_moderator: false,
+        },
+        metadata: {
+            permissions: {
+                lock_webcam: true, lock_microphone: true, lock_screen_sharing: true,
+                chat: true, private_chat: true, 
+                can_record: false, can_manage_other_users: false,
+            }
+        }
+    };
+    const bodyString = JSON.stringify(payload);
+    const signature = generateSignature(bodyString);
+    
+    try {
+        const response = await axios.post(apiUrl, bodyString, {
+            headers: {
+                'Content-Type': 'application/json',
+                'API-KEY': PLUGNMEET_API_KEY,
+                'HASH-SIGNATURE': signature,
+            }
+        });
+        
+        if (response.data.token) {
+            console.log(`[User ${i}] ✅ Token generated successfully.`);
+            return response.data.token;
+        } else {
+            console.error(`[User ${i}] 🔴 API Success but failed to generate token:`, response.data.msg);
+            return null;
+        }
+    } catch (error) {
+        console.error(`[User ${i}] 🔴 Token request failed:`, error.message);
+        return null;
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+
+// --- AGENT JOINING (PUPPETEER) ---
+
+/**
+ * Simulates a single user joining the room and waiting.
+ */
+async function joinAgent(token, userId, browser) {
+    const page = await browser.newPage();
+    const shortToken = token.substring(0, 10) + '...'; 
+    const joinUrl = `${BASE_JOIN_URL}?access_token=${token}`;
+    
+    const joinModalSelector = '#startupJoinModal';
+    const listenOnlyButtonId = '#listenOnlyJoin';
+
+    console.log(`[User ${userId}] ➡️ Launching browser agent... (Token: ${shortToken})`);
+    
+    await page.setViewport({ width: 1280, height: 720 });
+    
+    try {
+        // 1. Navigate and wait for modal
+        await page.goto(joinUrl, { waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT_MS });
+        await page.waitForSelector(joinModalSelector, { timeout: PAGE_TIMEOUT_MS });
+        
+        // 2. Click and wait for modal to disappear
+        await page.click(listenOnlyButtonId);
+        await page.waitForSelector(joinModalSelector, { hidden: true, timeout: PAGE_TIMEOUT_MS });
+        
+        // 3. Final element check
+        await page.waitForSelector('#plugNmeet-app', { timeout: 60000 });
+        
+        // 4. Log Success and Start Activity Simulation
+        console.log(`[User ${userId}] 🟢 Successfully joined the room! Tab is active.`);
+        startContinuousMouseMove(page, userId, MOUSE_MOVE_INTERVAL_MS);
+
+        return page;
+
+    } catch (error) {
+        console.error(`[User ${userId}] 🔴 Failed to join or load page:`, error.message);
+        await page.close();
+        return null;
+    }
+}
+
+/**
+ * Main function to orchestrate the staggered, real-time joining.
+ */
+async function orchestrateAgents() {
+    console.log(`\n\n--- REAL-TIME LOAD TEST START ---\n`);
+    console.log(`Total users: ${NUM_USERS}. Stagger: ${LAUNCH_STAGGER_MS/1000}s. Concurrency: ${MAX_CONCURRENT_AGENTS}`);
+
+    // Launch browser once
+    const browser = await puppeteer.launch({ 
+        headless: true, 
+        timeout: PAGE_TIMEOUT_MS,
+        protocolTimeout: PROTOCOL_TIMEOUT_MS,
+        args: [
+            '--no-sandbox', '--disable-setuid-sandbox', 
+            '--disable-dev-shm-usage', '--no-zygote',
+            `--renderer-process-limit=${NUM_USERS}` 
+        ] 
+    });
+
+    const agentPromises = [];
+    const activePages = [];
+    
+    // Pool to limit the number of browsers open at once
+    const joinLimitPool = pLimit(MAX_CONCURRENT_AGENTS);
+
+    for (let i = 1; i <= NUM_USERS; i++) {
+        const userId = i;
+
+        console.log(`\n--- STARTING USER ${userId} ---`);
+
+        // 1. GENERATE TOKEN IN REAL-TIME (synchronous wait)
+        const token = await generateTokenForUser(userId);
+
+        if (token) {
+            // 2. SUBMIT JOIN JOB TO CONCURRENCY POOL
+            const agentPromise = joinLimitPool(async () => {
+                const page = await joinAgent(token, userId, browser);
+                if (page) {
+                    activePages.push(page);
+                }
+                return page !== null;
+            });
+
+            agentPromises.push(agentPromise);
+        } else {
+            console.log(`[User ${userId}] Skipping join due to failed token generation.`);
+        }
+        
+        // 3. STAGGER DELAY (Synchronous wait for next user launch)
+        console.log(`[System] Waiting ${LAUNCH_STAGGER_MS/1000}s before launching next user...`);
+        await new Promise(resolve => setTimeout(resolve, LAUNCH_STAGGER_MS));
+    }
+
+    console.log(`\n\n--- ALL ${NUM_USERS} CYCLES INITIATED ---`);
+    console.log(`Waiting for all browser agents to complete their join steps...`);
+
+    // CRITICAL: Wait for ALL agent promises (successful or failed) to ensure
+    // every log has been processed by the console before the final summary.
+    await Promise.all(agentPromises);
+
+    console.log(`\n✅ Orchestration complete. Total active agents: ${activePages.length}`);
+    console.log(`The script will now wait indefinitely to keep the active browser agents in the room (Ctrl+C to stop).`);
+    
+    // Keep the Node.js process alive.
+    return new Promise(() => {}); 
+}
+
+// ------------------------------------------------------------------------------------------------
+
+// --- EXECUTION SEQUENCE ---
+
+orchestrateAgents().catch(err => {
+    console.error("\nFATAL ERROR DURING EXECUTION SEQUENCE:", err);
+    process.exit(1);
+});
