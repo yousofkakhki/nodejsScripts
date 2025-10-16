@@ -6,8 +6,8 @@ import axios from 'axios';
 import pLimit from 'p-limit'; 
 
 // --- CONFIGURATION ---
-const PLUGNMEET_API_KEY = "APIRfquAVujuo5";
-const PLUGNMEET_API_SECRET = "XJFPJfv5hnNlBcemWnZk7YC16v3INUTrnvEY";
+const PLUGNMEET_API_KEY = "APImz8ugSnwpq7";
+const PLUGNMEET_API_SECRET = "rvCjoRtEoyaaLRxCjkfMlcuNpJs9CD4x7tvf";
 const BASE_URL = "https://meet.kakhki.ir";
 const ENDPOINT = "/auth/room/getJoinToken";
 const ROOM_ID = "2";
