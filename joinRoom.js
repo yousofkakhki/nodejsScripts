@@ -8,10 +8,10 @@ const TOKEN_FILE = 'plugnmeet_tokens.json';
 const BASE_JOIN_URL = 'https://meet.kakhki.ir/';
 
 // CRITICAL FIXES FOR TIMEOUTS AND OVERLOAD:
-const MAX_CONCURRENT_AGENTS = 200; // <-- ABSOLUTE MINIMUM FOR STABILITY
+const MAX_CONCURRENT_AGENTS = 20; // <-- ABSOLUTE MINIMUM FOR STABILITY
 const PAGE_TIMEOUT_MS = 9000000; // 90 seconds for page-level actions
 const PROTOCOL_TIMEOUT_MS = 9000000; // 3 minutes for low-level protocol comms (CRITICAL)
-const LAUNCH_STAGGER_MS = 0; // 5 seconds delay between starting agents (CRITICAL)
+const LAUNCH_STAGGER_MS = 10000; // 5 seconds delay between starting agents (CRITICAL)
 
 /**
  * Loads tokens from the local JSON file.
